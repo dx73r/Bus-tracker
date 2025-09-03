@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Live Bus Tracker</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        body { font-family: 'Inter', sans-serif; overflow: hidden; }
+        #map { height: 100vh; }
+        .bus-icon {
+            background-color: #3B82F6; color: white; border-radius: 50%; width: 2.5rem !important;
+            height: 2.5rem !important; display: flex; align-items: center; justify-content: center;
+            font-weight: bold; font-size: 1rem; border: 2px solid white; box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            text-align: center; line-height: 1;
+        }
+        .ksrtc-icon { background-color: #DC2626; }
+    </style>
+</head>
+<body class="bg-gray-100">
+    <div class="flex h-screen">
+        <aside class="w-80 bg-white shadow-lg p-4 overflow-y-auto z-10">
+            <div class="flex items-center mb-6">
+                 <svg class="w-8 h-8 text-blue-600 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
+                <h1 class="text-2xl font-bold text-gray-800">Live Bus Tracker</h1>
+            </div>
+            <p class="text-gray-500 mb-4">Displaying live bus locations.</p>
+            <div id="bus-list" class="space-y-2">
+                <div class="text-center p-4 text-gray-500">Connecting to live data...</div>
+            </div>
+        </aside>
+        <main class="flex-1"><div id="map"></div></main>
+    </div>
+
+    <script type="module">
+        // --- STEP 1: PASTE YOUR FIREBASE CONFIG HERE ---
+        const firebaseConfig = {
+            apiKey: "AIzaSyANHQwHn-8mk91–4lgWflgateuFm0VrA4",
+            authDomain: "bus-tracker-3ce36.firebaseapp.com",
+            databaseURL: "https://bus-tracker-3ce36-default-rtdb.asia-southeast1.firebasedatabase.app",
+            projectId: "bus-tracker-3ce36",
+            storageBucket: "bus-tracker-3ce36.firebasestorage.app",
+            messagingSenderId: "705460767215",
+            appId: "1:705460767215:web:5b6f2079198af0a3724e1a",
+            measurementId: "G-PF48457XFB"
+        };
+        // --- END OF FIREBASE CONFIG ---
+
+
+        // Import Firebase modules
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/9.15.0/firebase-app.js";
+        import { getFirestore, collection, onSnapshot } from "https://www.gstatic.com/firebasejs/9.15.0/firebase-firestore.js";
+
+        // This is the static information about our buses.
+        // The lat/lng will be overwritten by live data.
+        const staticBusData = {
+            'BUS01': { name: 'City Express', route: 'Thrissur Round - Sakthan Stand', status: 'On Time' },
+            'BUS02': { name: 'KSRTC', route: 'Thrissur Sakthan - Ottapalam', status: 'On Time', startTime: '08:00 AM', reachBy: '09:30 AM' },
+            'BUS03': { name: 'Metro Shuttle', route: 'North Stand - Railway Station', status: 'On Time' },
+            'BUS04': { name: 'Highway Rider', route: 'Mannuthy - Amala Nagar', status: 'Delayed' },
+        };
+
+        let busMarkers = {};
+        const map = L.map('map').setView([10.65, 76.28], 11);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+        function renderBusList(liveBusData) {
+            const busListElement = document.getElementById('bus-list');
+            busListElement.innerHTML = ''; 
+            for (const busId in staticBusData) {
+                const bus = staticBusData[busId];
+                const isLive = liveBusData[busId];
+
+                const busItem = document.createElement('div');
+                busItem.className = `p-4 rounded-lg transition-all duration-200 border-l-4 ${isLive ? 'border-green-500 bg-green-50' : 'border-gray-400 bg-gray-100'}`;
+                busItem.innerHTML = `
+                    <div class="flex justify-between items-center">
+                        <p class="font-bold text-gray-800">${bus.name} (${busId})</p>
+                        <span class="text-xs font-semibold px-2 py-1 rounded-full ${isLive ? 'bg-green-200 text-green-800' : 'bg-gray-300 text-gray-800'}">
+                            ${isLive ? 'Live' : 'Offline'}
+                        </span>
+                    </div>
+                    <p class="text-sm text-gray-600">${bus.route}</p>`;
+                
+                if (isLive) {
+                    busItem.classList.add('cursor-pointer', 'hover:bg-green-100');
+                    busItem.addEventListener('click', () => {
+                        map.flyTo([liveBusData[busId].lat, liveBusData[busId].lng], 16);
+                        busMarkers[busId]?.openPopup();
+                    });
+                }
+                busListElement.appendChild(busItem);
+            }
+        }
+
+        // --- MAIN LOGIC ---
+        // Initialize Firebase
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        
+        // Listen for realtime updates from the 'bus_locations' collection
+        const busLocationsCol = collection(db, "bus_locations");
+        onSnapshot(busLocationsCol, (snapshot) => {
+            let liveData = {};
+            snapshot.docs.forEach(doc => {
+                liveData[doc.id] = doc.data();
+            });
+            
+            renderBusList(liveData);
+
+            for (const busId in liveData) {
+                const data = liveData[busId];
+                const staticData = staticBusData[busId];
+                if (!staticData) continue; // Skip if bus is not in our static list
+
+                if (busMarkers[busId]) {
+                    // Marker exists, just update its position
+                    busMarkers[busId].setLatLng([data.lat, data.lng]);
+                } else {
+                    // Marker doesn't exist, create it
+                    const isKsrtc = busId === 'BUS02';
+                    const busIcon = L.divIcon({ className: `bus-icon ${isKsrtc ? 'ksrtc-icon' : ''}`, html: `<svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" /><path stroke-linecap="round" stroke-linejoin="round" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" /></svg>` });
+                    
+                    busMarkers[busId] = L.marker([data.lat, data.lng], { icon: busIcon }).addTo(map)
+                        .bindPopup(`<strong class="text-lg ${isKsrtc ? 'text-red-600' : 'text-blue-600'}">${staticData.name}</strong><br>Route: ${staticData.route}`);
+                }
+            }
+        });
+    </script>
+</body>
+</html>
+
